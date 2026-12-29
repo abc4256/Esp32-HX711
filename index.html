@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 電子秤</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#e6eaed, #161c22);
+    --panel: light-dark(#ffffff, #222b33);
+    --ink: light-dark(#17212b, #e8eef2);
+    --muted: light-dark(#566573, #9aabb8);
+    --lcd: light-dark(#c3d6c1, #9fbda0);
+    --lcd-ink: #132418;
+    --accent: light-dark(#1f5f99, #7db8ee);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--ink);
+         font-family: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; line-height: 1.6; }
+  main { max-width: 480px; margin: auto; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  h1 { font-size: 1.3rem; margin: 0; }
+  .lcd { background: var(--lcd); color: var(--lcd-ink); border: 8px solid var(--panel);
+         border-radius: 14px; margin: 16px 0 8px; padding: 20px 16px; text-align: right; }
+  #value { font-size: clamp(3rem, 17vw, 5.5rem); font-weight: 700; line-height: 1.1;
+           font-variant-numeric: tabular-nums; }
+  #unit { font-size: 1.4rem; margin-left: 8px; }
+  #status { min-height: 1.6em; color: var(--muted); margin: 0 0 16px; }
+  section { background: var(--panel); border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 10px; border-radius: 8px;
+          border: 1px solid var(--muted); background: transparent; color: inherit; }
+  button { font: inherit; padding: 10px 16px; border-radius: 8px; border: 2px solid var(--accent);
+           background: transparent; color: var(--accent); cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #tare { width: 100%; }
+  label { display: block; margin-bottom: 6px; }
+  pre { height: 180px; overflow: auto; margin: 8px 0 0; font-size: .85rem; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ESP32 電子秤</h1>
+    </header>
+
+  <div class="row" style="margin-top:12px">
+    <input id="device" aria-label="裝置代碼" placeholder="輸入裝置代碼">
+    <button id="connect">連線</button>
+  </div>
+
+  <div class="lcd"><span id="value">----</span><span id="unit">g</span></div>
+  <p id="status" role="status">輸入與 Arduino 程式相同的裝置代碼，再按「連線」。</p>
+
+  <section>
+    <button id="tare" class="cmd" disabled>歸零（請先拿掉物品）</button>
+  </section>
+
+  <section>
+    <label for="grams">校正：放上已知重量的物品，輸入公克數</label>
+    <div class="row">
+      <input id="grams" type="number" min="1" step="any" placeholder="例如 1000">
+      <button id="calibrate" class="cmd" disabled>校正</button>
+    </div>
+  </section>
+
+  <section>
+    裝置訊息
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let client = null, id = '', timer = null;
+let lines = [];
+
+const setStatus = text => $('status').textContent = text;
+const setButtons = on => document.querySelectorAll('.cmd').forEach(b => b.disabled = !on);
+const blank = () => { $('value').textContent = '----'; $('unit').textContent = 'g'; };
+
+function addLog(text) {
+  lines = [...lines, new Date().toLocaleTimeString() + ' ' + text].slice(-100);
+  $('log').textContent = lines.join('\n');
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function showData(text) {
+  const [type, number] = text.split(':');
+  $('value').textContent = number;
+  $('unit').textContent = type === 'w' ? 'g' : '原始值';
+  setStatus(type === 'w' ? '接收中' : '尚未校正，請先歸零再校正。');
+  setButtons(true);
+  clearTimeout(timer);
+  timer = setTimeout(() => { blank(); setStatus('超過 8 秒沒有收到資料。'); }, 8000);
+}
+
+function connect() {
+  id = $('device').value.trim();
+  if (!id || /[#+\/\s]/.test(id)) return setStatus('請輸入裝置代碼（不可含空格、/、#、+）。');
+  try { localStorage.setItem('scaleId', id); } catch (e) {}
+  if (client) client.end(true);
+  clearTimeout(timer);
+  blank();
+  setButtons(false);
+  setStatus('連線中…');
+
+  client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+  client.on('connect', () => {
+    setStatus('等待裝置資料…');
+    client.subscribe([id + '/data', id + '/msg', id + '/online']);
+  });
+  client.on('message', (topic, payload) => {
+    const text = payload.toString();
+    if (topic.endsWith('/data')) showData(text);
+    else if (topic.endsWith('/msg')) addLog(text);
+    else if (text === '0') { clearTimeout(timer); blank(); setButtons(false); setStatus('裝置離線'); }
+  });
+  client.on('close', () => { setButtons(false); setStatus('網路中斷，重新連線中…'); });
+}
+
+function send(cmd) {
+  client.publish(id + '/cmd', cmd);
+  addLog('已送出指令 ' + cmd);
+}
+
+$('connect').onclick = connect;
+$('tare').onclick = () => send('t');
+$('calibrate').onclick = () => {
+  const grams = parseFloat($('grams').value);
+  if (!(grams > 0)) return setStatus('請輸入大於 0 的公克數。');
+  send('c' + grams);
+};
+
+try { $('device').value = localStorage.getItem('scaleId') || ''; } catch (e) {}
+if ($('device').value) connect();
+</script>
+</body>
+</html>
