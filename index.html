@@ -74,7 +74,7 @@
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let client = null, id = '', timer = null;
+let client = null, id = '';
 let lines = [];
 
 const setStatus = text => $('status').textContent = text;
@@ -91,18 +91,15 @@ function showData(text) {
   const [type, number] = text.split(':');
   $('value').textContent = number;
   $('unit').textContent = type === 'w' ? 'g' : '原始值';
-  setStatus(type === 'w' ? '接收中' : '尚未校正，請先歸零再校正。');
-  setButtons(true);
-  clearTimeout(timer);
-  timer = setTimeout(() => { blank(); setStatus('超過 8 秒沒有收到資料。'); }, 8000);
+  setStatus(type === 'w' ? '顯示最後一次量測值' : '尚未校正，請先歸零再校正。');
 }
 
-function connect() {
-  id = $('device').value.trim();
+function connect(code) {
+  id = code.trim();
   if (!id || /[#+\/\s]/.test(id)) return setStatus('請輸入裝置代碼（不可含空格、/、#、+）。');
   try { localStorage.setItem('scaleId', id); } catch (e) {}
+  $('device').value = '';
   if (client) client.end(true);
-  clearTimeout(timer);
   blank();
   setButtons(false);
   setStatus('連線中…');
@@ -116,7 +113,8 @@ function connect() {
     const text = payload.toString();
     if (topic.endsWith('/data')) showData(text);
     else if (topic.endsWith('/msg')) addLog(text);
-    else if (text === '0') { clearTimeout(timer); blank(); setButtons(false); setStatus('裝置離線'); }
+    else if (text === '0') { setButtons(false); setStatus('裝置離線（數值為最後一次量測）'); }
+    else setButtons(true);
   });
   client.on('close', () => { setButtons(false); setStatus('網路中斷，重新連線中…'); });
 }
@@ -126,16 +124,18 @@ function send(cmd) {
   addLog('已送出指令 ' + cmd);
 }
 
-$('connect').onclick = connect;
+$('connect').onclick = () => connect($('device').value);
 $('tare').onclick = () => send('t');
 $('calibrate').onclick = () => {
   const grams = parseFloat($('grams').value);
   if (!(grams > 0)) return setStatus('請輸入大於 0 的公克數。');
   send('c' + grams);
+  $('grams').value = '';
 };
 
-try { $('device').value = localStorage.getItem('scaleId') || ''; } catch (e) {}
-if ($('device').value) connect();
+let saved = '';
+try { saved = localStorage.getItem('scaleId') || ''; } catch (e) {}
+if (saved) connect(saved);
 </script>
 </body>
 </html>
