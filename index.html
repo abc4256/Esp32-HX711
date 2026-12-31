@@ -18,7 +18,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--ink);
          font-family: system-ui, "Noto Sans TC", "Microsoft JhengHei", sans-serif; line-height: 1.6; }
-  main { max-width: 480px; margin: auto; }
+  main { max-width: 640px; margin: auto; }
   header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   h1 { font-size: 1.3rem; margin: 0; }
   .lcd { background: var(--lcd); color: var(--lcd-ink); border: 8px solid var(--panel);
@@ -36,14 +36,17 @@
   button:disabled { opacity: .4; cursor: default; }
   #tare { width: 100%; }
   label { display: block; margin-bottom: 6px; }
-  pre { height: 180px; overflow: auto; margin: 8px 0 0; font-size: .85rem; white-space: pre-wrap; }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .columns section { min-width: 0; }
+  .box { height: 240px; overflow-y: auto; margin: 8px 0 0; font-size: .85rem;
+         white-space: pre-wrap; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <main>
   <header>
     <h1>ESP32 電子秤</h1>
-    </header>
+  </header>
 
   <div class="row" style="margin-top:12px">
     <input id="device" aria-label="裝置代碼" placeholder="輸入裝置代碼">
@@ -65,10 +68,16 @@
     </div>
   </section>
 
-  <section>
-    裝置訊息
-    <pre id="log"></pre>
-  </section>
+  <div class="columns">
+    <section>
+      裝置訊息
+      <pre id="log" class="box"></pre>
+    </section>
+    <section>
+      量測紀錄
+      <div id="history" class="box"></div>
+    </section>
+  </div>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
@@ -76,6 +85,7 @@
 const $ = id => document.getElementById(id);
 let client = null, id = '';
 let lines = [];
+const MAX_HISTORY = 10000;  // 最多保留筆數
 
 const setStatus = text => $('status').textContent = text;
 const setButtons = on => document.querySelectorAll('.cmd').forEach(b => b.disabled = !on);
@@ -87,16 +97,32 @@ function addLog(text) {
   $('log').scrollTop = $('log').scrollHeight;
 }
 
-function showData(text) {
+function addHistory(text) {
+  const box = $('history');
+  // 只有停在最底部時才自動捲動，往上查看時不會被拉走
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 5;
+  const row = document.createElement('div');
+  row.textContent = new Date().toLocaleTimeString() + '　' + text;
+  box.appendChild(row);
+  if (box.children.length > MAX_HISTORY) box.firstChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function showData(text, isOld) {
   const [type, number] = text.split(':');
+  const unit = type === 'w' ? 'g' : '原始值';
   $('value').textContent = number;
-  $('unit').textContent = type === 'w' ? 'g' : '原始值';
+  $('unit').textContent = unit;
   setStatus(type === 'w' ? '顯示最後一次量測值' : '尚未校正，請先歸零再校正。');
+  // 剛連線時收到的保留舊資料不列入紀錄
+  if (!isOld) addHistory(number + ' ' + unit);
 }
 
 function connect(code) {
-  id = code.trim();
-  if (!id || /[#+\/\s]/.test(id)) return setStatus('請輸入裝置代碼（不可含空格、/、#、+）。');
+  const newId = code.trim();
+  if (!newId || /[#+\/\s]/.test(newId)) return setStatus('請輸入裝置代碼（不可含空格、/、#、+）。');
+  if (newId !== id) $('history').textContent = '';
+  id = newId;
   try { localStorage.setItem('scaleId', id); } catch (e) {}
   $('device').value = '';
   if (client) client.end(true);
@@ -109,9 +135,9 @@ function connect(code) {
     setStatus('等待裝置資料…');
     client.subscribe([id + '/data', id + '/msg', id + '/online']);
   });
-  client.on('message', (topic, payload) => {
+  client.on('message', (topic, payload, packet) => {
     const text = payload.toString();
-    if (topic.endsWith('/data')) showData(text);
+    if (topic.endsWith('/data')) showData(text, packet.retain);
     else if (topic.endsWith('/msg')) addLog(text);
     else if (text === '0') { setButtons(false); setStatus('裝置離線（數值為最後一次量測）'); }
     else setButtons(true);
